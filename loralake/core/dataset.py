@@ -26,6 +26,7 @@ class Record:
     tags: dict[str, list[str]] = field(default_factory=dict)
     score: int = 0
     original: bool = False
+    raw_caption: str = ""
 
     @property
     def key(self) -> str:
@@ -48,6 +49,7 @@ class Record:
             tags=data.get("tags") or {},
             score=data.get("score") or 0,
             original=data.get("original", False),
+            raw_caption=data.get("raw_caption") or "",
         )
 
 

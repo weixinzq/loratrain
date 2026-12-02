@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 from ..core.dataset import Record
@@ -22,6 +23,9 @@ class AnimaCaptionOptions:
 
 
 def anima_caption(record: Record, options: AnimaCaptionOptions = AnimaCaptionOptions()) -> str:
+    if record.raw_caption:
+        return ", ".join(part for part in (options.trigger, *options.prefix_tags, record.raw_caption) if part)
+
     def pick(category: str) -> list[str]:
         return [tag for tag in record.tags.get(category, []) if tag not in options.remove_tags]
 
@@ -40,6 +44,7 @@ def anima_caption(record: Record, options: AnimaCaptionOptions = AnimaCaptionOpt
         *(readable_tag(tag) for tag in pick("character")),
         *(readable_tag(tag) for tag in pick("copyright")),
         *(f"@{readable_tag(tag)}" for tag in pick("artist") if options.include_artist),
-        *(readable_tag(tag) for tag in general if not is_count_tag(tag)),
+        *(tag if record.site == "local" and re.fullmatch(r"score_\d+(?:_up)?", tag) else readable_tag(tag)
+          for tag in general if not is_count_tag(tag)),
     ]
     return ", ".join(dict.fromkeys(tag for tag in ordered if tag))

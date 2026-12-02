@@ -51,14 +51,21 @@ def print_search_results(query: str, tags: list[TagInfo], estimates: dict[str, E
     console.print(f"[dim]下载: llk --download <tag> {options}".rstrip())
 
 
+def pixiv_score_hint(source: str, query: str, min_score: int | None) -> None:
+    if source == "pixiv" and min_score is not None and "users入り" not in query:
+        console.print("[yellow]建议用 --sort popular_desc 或在关键词后加 1000users入り，避免深度翻页限流。")
+
+
 async def search(query: str, limit: int, config: Config, source: str = "danbooru",
-                 min_score: int | None = None, min_res: int | None = None, keep_original: bool = False) -> int:
+                 min_score: int | None = None, min_res: int | None = None, keep_original: bool = False,
+                 sort: str = "date_desc") -> int:
+    pixiv_score_hint(source, query, min_score)
     if source != "pixiv":
         query = "_".join(query.split())
     async with make_client(config) as client:
         with console.status("正在搜索 ..."):
             try:
-                booru = create_source(source, client, config, min_score or 0, min_res or 0)
+                booru = create_source(source, client, config, min_score or 0, min_res or 0, sort=sort)
                 tags = await booru.search_tags(query, limit)
             except (BooruError, RequestError) as e:
                 console.print(f"[red]{e}")
@@ -83,6 +90,8 @@ async def search(query: str, limit: int, config: Config, source: str = "danbooru
             estimates = dict(await asyncio.gather(*(estimate_tag(tag.name) for tag in tags)))
 
     options = [f"--source {source}"] if source != "danbooru" else []
+    if source == "pixiv" and sort != "date_desc":
+        options.append(f"--sort {sort}")
     if min_score is not None:
         options.append(f"--min-score {min_score}")
     if min_res is not None:
@@ -161,13 +170,14 @@ async def download(tags: str, output: Path | None, limit: int | None, workers: i
                    yes: bool, use_mirror: bool | None, config: Config,
                    include: frozenset[str] = frozenset(), exclude: frozenset[str] = frozenset(),
                    source: str = "danbooru", min_score: int | None = None, min_res: int | None = None,
-                   keep_original: bool = False) -> int:
+                   keep_original: bool = False, sort: str = "date_desc") -> int:
+    pixiv_score_hint(source, tags, min_score)
     prefix = "" if source == "danbooru" else f"{source}_"
     out_dir = output or config.dataset_dir / (prefix + dataset_name(tags))
     async with make_client(config) as client:
         with console.status("正在查询 ..."):
             try:
-                booru = create_source(source, client, config, min_score or 0, min_res or 0)
+                booru = create_source(source, client, config, min_score or 0, min_res or 0, sort=sort)
                 if include or exclude or source == "yandere":
                     plan = await booru.plan_query(tags, include, exclude)
                     tags = plan.server

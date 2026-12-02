@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
-from .base import IMAGE_EXTENSIONS, Page, Post, QueryPlan, TagInfo
+from .base import IMAGE_EXTENSIONS, BooruError, Page, Post, QueryPlan, TagInfo
 from .paged import PagedBooru
 
 
@@ -17,10 +17,16 @@ class Yandere(PagedBooru):
         return await self.get_json(self.base_url + path, params)
 
     async def plan_query(self, tags: str, include: frozenset[str], exclude: frozenset[str]) -> QueryPlan:
-        terms = [*tags.split(), *sorted(include), *sorted(f"-{tag.lstrip('-')}" for tag in exclude)]
-        if not {"ai-generated", "-ai-generated"}.intersection(terms):
-            terms.append("-ai-generated")
-        return QueryPlan(" ".join(terms))
+        terms = list(dict.fromkeys([*tags.split(), *sorted(include), *sorted(f"-{t.lstrip('-')}" for t in exclude)]))
+        # 元标签、通配符等需要服务端解释。第六个槽位留给分页游标。
+        server_only = {t for t in terms if ":" in t or "*" in t or t.lstrip("-").startswith("~")}
+        if len(server_only) > 5:
+            raise BooruError("yande.re 查询最多允许 5 个必须由服务端处理的条件")
+        plain = [t for t in terms if t not in server_only]
+        overflow = set(plain[5 - len(server_only):])
+        self.local_include = frozenset(t for t in overflow if not t.startswith("-"))
+        self.local_exclude = frozenset(t[1:] for t in overflow if t.startswith("-"))
+        return QueryPlan(" ".join(t for t in terms if t not in overflow), self.local_include, self.local_exclude)
 
     async def fetch_page(self, tags: str, before_id: int | str | None) -> Page:
         query = tags if before_id is None else f"{tags} id:<{before_id}"

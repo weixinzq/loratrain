@@ -40,6 +40,12 @@ class Source(StrEnum):
     yandere = "yandere"
     pixiv = "pixiv"
 
+
+class PixivSort(StrEnum):
+    date_desc = "date_desc"
+    popular_desc = "popular_desc"
+
+
 app = typer.Typer(
     add_completion=False,
     pretty_exceptions_show_locals=False,
@@ -128,10 +134,11 @@ def main(
     include: Annotated[Optional[str], typer.Option(
         metavar="TAGS", rich_help_panel=DOWNLOAD, help="只下载同时带有这些 tag 的帖子，逗号分隔")] = None,
     source: Annotated[Source, typer.Option(rich_help_panel=DOWNLOAD, help="搜索或下载使用的站点")] = Source.danbooru,
+    sort: Annotated[PixivSort, typer.Option(rich_help_panel=DOWNLOAD, help="Pixiv 搜索结果排序")] = PixivSort.date_desc,
     min_score: Annotated[Optional[int], typer.Option(min=0, rich_help_panel=DOWNLOAD,
         help="最低帖子分数，Pixiv 使用收藏数")] = None,
     min_res: Annotated[Optional[int], typer.Option(min=256, rich_help_panel=DOWNLOAD,
-        help="图片短边的最低像素数")] = None,
+        help="下载或本地导入时图片短边的最低像素数")] = None,
     keep_original: Annotated[bool, typer.Option("--keep-original", rich_help_panel=DOWNLOAD,
         help="从站点保存原始图片格式和画质")] = False,
     exclude: Annotated[Optional[str], typer.Option(
@@ -194,14 +201,14 @@ def main(
         if source == Source.danbooru and config.has_partial_danbooru_auth:
             console.print("[yellow]Danbooru 认证需要同时填写 DANBOORU_LOGIN (用户名) 和 DANBOORU_API_KEY，当前以匿名身份访问")
         query = " ".join([search_tag or download_tag or "", *(extra or [])])
-        options = dict(source=source.value, min_score=min_score, min_res=min_res, keep_original=keep_original)
+        options = dict(source=source.value, sort=sort.value, min_score=min_score, min_res=min_res, keep_original=keep_original)
         if search_tag:
             raise typer.Exit(run_async(search(query, limit or DEFAULT_SEARCH_LIMIT, config, **options)))
         filters = {"include": tag_list(include) or frozenset(), "exclude": tag_list(exclude) or frozenset()}
         raise typer.Exit(run_async(download(query, output, limit, workers, yes, use_mirror, config, **filters, **options)))
 
     if import_dir:
-        raise typer.Exit(import_directory(import_dir, output, Config.load()))
+        raise typer.Exit(import_directory(import_dir, output, Config.load(), min_res=min_res))
 
     if review_dataset:
         preset = read_preset(preset_name)  # 只用到 dedup_threshold

@@ -24,8 +24,10 @@ class Pixiv(PagedBooru):
     name = "pixiv"
     download_headers = {"Referer": "https://www.pixiv.net/"}
 
-    def __init__(self, client: httpx.AsyncClient, config: Config, min_score: int = 0, min_res: int = 0) -> None:
+    def __init__(self, client: httpx.AsyncClient, config: Config, min_score: int = 0, min_res: int = 0,
+                 sort: str = "date_desc") -> None:
         super().__init__(client, config, min_score, min_res)
+        self.sort = sort
         if not config.pixiv_refresh_token:
             raise BooruError("使用 Pixiv 下载源需要在 config 中填写 PIXIV_REFRESH_TOKEN")
         self._refresh_token = config.pixiv_refresh_token
@@ -81,7 +83,7 @@ class Pixiv(PagedBooru):
     async def fetch_page(self, tags: str, before_id: int | str | None) -> Page:
         if before_id is None:
             data = await self._get(API + SEARCH, {"word": tags, "search_target": "partial_match_for_tags",
-                                                  "sort": "date_desc"})
+                                                  "sort": self.sort})
         else:
             url = httpx.URL(str(before_id))
             if url.copy_with(query=None) != httpx.URL(API + SEARCH):
