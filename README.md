@@ -1,6 +1,6 @@
 # loralake
 
-从 Danbooru 下载图片、整理 caption、用 [diffusion-pipe](https://github.com/tdrussell/diffusion-pipe) 训练 Anima LoRA 的命令行工具。运行在 Ubuntu（原生或 WSL2）+ NVIDIA GPU 上。
+从 Danbooru 下载图片、整理 caption、用 [diffusion-pipe](https://github.com/tdrussell/diffusion-pipe) 训练 Anima LoRA 的命令行工具。下载和整理数据集可在 CPU 上运行，训练需要 NVIDIA GPU。
 
 典型流程：
 
@@ -18,27 +18,32 @@ llk -t hatsune_miku              # 训练，结果在 output/
 
 三种方式任选其一：直接装在机器上（下面）、[Docker](#docker)、[Google Colab](#google-colab)。
 
-前提：
-
-- Ubuntu 22.04 / 24.04（原生或 WSL2），`git` 和 `curl`（`sudo apt install -y git curl`）
-- NVIDIA 驱动 580 及以上（CUDA 13.0 的要求）。原生 Ubuntu 用 `sudo ubuntu-drivers install` 安装；WSL2 只需在 Windows 上装驱动，不要在 WSL 里装
-- Anima 底模、Qwen3 0.6B 文本编码器、Qwen-Image VAE 三个模型文件（通常已在 ComfyUI 的 `models/` 下；没有的话用 [`./install_models.sh`](#下载模型install_modelssh) 下载）
+在 Ubuntu 22.04 / 24.04（原生或 WSL2）上，先用 Git 克隆仓库。WSL 下建议放在 Linux 文件系统（如 `~/loralake`），以提高缓存和训练的读写速度。
 
 ```bash
-git clone --recurse-submodules https://github.com/Zhou-London/loralake.git ~/loralake
+git clone https://github.com/weixinzq/loratrain.git ~/loralake
 cd ~/loralake
-./install.sh
 ```
 
-WSL 下仓库要放在 Linux 文件系统里（如 `~/loralake`），不要放在 `/mnt/c` 下，否则缓存和训练的读写会很慢。
+在仓库根目录按用途选择一条命令。
 
-`install.sh` 会依次：初始化 diffusion-pipe 子模块 → 没有 conda 时安装 [Miniforge](https://github.com/conda-forge/miniforge) 到 `~/miniforge3` → 创建 `loralake` 环境（Python 3.12、`cuda-nvcc` 13.0、PyTorch 2.9.0+cu130；系统里没有 `nvim` 时一并装上 conda-forge 的 neovim）→ 安装 diffusion-pipe 依赖和 `llk` → 从 `config.example` 生成 `config` → 检查 GPU 是否可用。脚本可重复运行，更新代码后再跑一次即可同步依赖。
+| 用途 | 命令 | 安装内容 |
+| --- | --- | --- |
+| 下载、导入、整理数据集 | `./install.sh --no-train` | 创建或复用 `loralake` conda 环境，在其中安装基础包和 `llk`。 |
+| 在已有 Python 环境中处理数据集 | `./install.sh --system --no-train` | 使用当前 Python 3.12+ 安装基础包。使用 venv 时先激活它。 |
+| 完整训练 | `./install.sh` | 在 conda 环境中安装 CUDA 编译器、PyTorch、diffusion-pipe 及其依赖，并通过 `.[train]` 安装训练预览所需的 `torchsde`。 |
 
-- 依赖版本默认按 [env/constraints.txt](env/constraints.txt) 锁定（一套验证过能训练的组合）。想用 diffusion-pipe 依赖的最新版：`./install.sh --latest`。
+两种轻量模式都适用于 CPU 机器，会跳过 GPU 检查、diffusion-pipe 子模块和训练依赖，最后运行 `llk --help` 自检。后续需要训练时，可在同一仓库运行完整安装命令。
+
+完整训练安装会初始化 diffusion-pipe 子模块，安装 `cuda-nvcc` 13.0 和 PyTorch 2.9.0+cu130，并检查 PyTorch 的 CUDA 状态和 DeepSpeed。训练需要 NVIDIA 驱动 580 及以上（WSL2 使用 Windows 主机驱动），以及 Anima 底模、Qwen3 0.6B 文本编码器和 Qwen-Image VAE。可复用 ComfyUI 的 `models/`，或使用 [`./install_models.sh` 下载模型](#下载模型install_modelssh)。
+
+使用 conda 的模式在缺少 conda 时会用 `curl` 将 Miniforge 安装到 `~/miniforge3`。各模式都会在缺少 `config` 时从 `config.example` 生成配置文件，更新代码后可重新运行安装命令。
+
+- 默认 conda 训练安装按 [env/constraints.txt](env/constraints.txt) 锁定依赖版本。想用 diffusion-pipe 依赖的最新版：`./install.sh --latest`。
 - 环境名可用 `LORALAKE_ENV=xxx ./install.sh` 修改。
 - 不想用 conda、已经有装好 CUDA 版 PyTorch 的 Python 时：`./install.sh --system`，直接装进当前 Python，沿用已有的 torch，不使用 `env/constraints.txt`。需要能找到 `nvcc`（deepspeed 导入时要用）。
 
-之后每个新终端先激活环境再用：
+使用 conda 安装后，每个新终端先激活环境再用：
 
 ```bash
 conda activate loralake

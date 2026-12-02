@@ -37,7 +37,7 @@ COPY third_party/diffusion-pipe/requirements.txt third_party/diffusion-pipe/requ
 COPY pyproject.toml ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install torch==2.9.0 torchvision==0.24.0 torchaudio==2.9.0 --index-url "$TORCH_INDEX" \
- && uv pip install -r third_party/diffusion-pipe/requirements.txt -r pyproject.toml nvidia-cuda-nvcc==13.0.48 \
+ && uv pip install -r third_party/diffusion-pipe/requirements.txt -r pyproject.toml --extra train nvidia-cuda-nvcc==13.0.48 \
       -c env/constraints.txt --extra-index-url "$TORCH_INDEX" --index-strategy unsafe-best-match
 
 # diffusion-pipe 很少变，单独一层

@@ -5,6 +5,7 @@
 #   ./install.sh               按 env/constraints.txt 锁定的版本安装（推荐）
 #   ./install.sh --latest      不锁版本，安装 diffusion-pipe 依赖的最新版
 #   ./install.sh --system      不用 conda，装进当前 Python，沿用已装好的 torch（Colab 上自动启用）
+#   ./install.sh --no-train    仅安装轻量 llk，可与 --system 组合使用
 #   LORALAKE_ENV=foo ./install.sh   使用其他环境名（默认 loralake）
 #
 # 这里的 Python / CUDA / PyTorch 版本和 Dockerfile 里的是同一套，改的时候两边一起改。
@@ -22,13 +23,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONSTRAINTS="${ROOT}/env/constraints.txt"
 USE_CONSTRAINTS=1
 SYSTEM=0
+TRAIN=1
 PYTHON="${PYTHON:-python3}"
 
 for arg in "$@"; do
   case "$arg" in
     --latest) USE_CONSTRAINTS=0 ;;
     --system) SYSTEM=1 ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-train) TRAIN=0 ;;
+    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $arg" >&2; exit 1 ;;
   esac
 done
@@ -66,7 +69,7 @@ install_system() {
   grep -qi '^torch==' "$pins" || die "当前 Python（$(command -v "$PYTHON")）没有 torch，请先安装 CUDA 版 PyTorch: https://pytorch.org/get-started/locally/"
   echo "沿用已安装的: $(tr '\n' ' ' < "$pins")"
   # env/constraints.txt 锁的是 conda 环境里的 torch 2.9 + Python 3.12，这里不使用
-  "$PYTHON" -m pip install -c "$pins" -r "${ROOT}/third_party/diffusion-pipe/requirements.txt" -e "$ROOT"
+  "$PYTHON" -m pip install -c "$pins" -r "${ROOT}/third_party/diffusion-pipe/requirements.txt" -e "${ROOT}[train]"
   rm -f "$pins"
   # 预装的旧版 torchao（如 Colab 的 0.10）会让 peft 创建 LoRA 时直接报错；diffusion-pipe 用不到它，卸载即可
   if ! "$PYTHON" -c "from peft.import_utils import is_torchao_available; is_torchao_available()" 2>/dev/null; then
@@ -77,14 +80,15 @@ install_system() {
 }
 
 # 默认：建一个 conda 环境（没有 conda 时先装 Miniforge），装进去并激活
-install_conda() {
-  local conda_base installer pip_args
+prepare_conda() {
+  local conda_base installer
 
   step "准备 conda"
   if command -v conda >/dev/null; then
     conda_base="$(conda info --base)"
   else
     if [[ ! -x "${MINIFORGE_DIR}/bin/conda" ]]; then
+      command -v curl >/dev/null || die "需要 curl: sudo apt install -y curl"
       echo "没有找到 conda，安装 Miniforge 到 ${MINIFORGE_DIR}"
       installer="$(mktemp --suffix=.sh)"
       curl -fsSL -o "$installer" \
@@ -104,6 +108,11 @@ install_conda() {
     conda create -y -n "$ENV_NAME" -c conda-forge "python=${PYTHON_VERSION}"
   fi
   conda_run activate "$ENV_NAME"
+  PYTHON=python
+}
+
+install_conda() {
+  local -a pip_args
   conda_run install -y -c conda-forge "cuda-nvcc=${CUDA_VERSION}" "cuda-version=${CUDA_VERSION}"
 
   if command -v nvim >/dev/null; then
@@ -118,13 +127,12 @@ install_conda() {
   python -m pip install "${TORCH_PACKAGES[@]}" --index-url "$TORCH_INDEX"
 
   step "安装 diffusion-pipe 依赖和 loralake"
-  pip_args=(-r "${ROOT}/third_party/diffusion-pipe/requirements.txt" -e "$ROOT")
+  pip_args=(-r "${ROOT}/third_party/diffusion-pipe/requirements.txt" -e "${ROOT}[train]")
   if (( USE_CONSTRAINTS )) && [[ -f "$CONSTRAINTS" ]]; then
     echo "按 env/constraints.txt 锁定版本"
     pip_args+=(-c "$CONSTRAINTS" --extra-index-url "$TORCH_INDEX")
   fi
   python -m pip install "${pip_args[@]}"
-  PYTHON=python  # 后面的自检用环境里的 Python
 }
 
 if "$PYTHON" -c "import google.colab" 2>/dev/null; then
@@ -134,24 +142,30 @@ fi
 
 step "检查系统"
 [[ "$(uname -s)" == Linux ]] || die "只支持 Linux（包括 WSL2）"
-command -v git >/dev/null || die "需要 git: sudo apt install -y git"
-command -v curl >/dev/null || die "需要 curl: sudo apt install -y curl"
 [[ "$ROOT" == /mnt/* ]] && warn "仓库在 ${ROOT}（Windows 文件系统），缓存和训练读写会很慢，建议放到 ~/ 下"
 
-if command -v nvidia-smi >/dev/null; then
-  driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)"
-  gpu="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
-  echo "GPU: ${gpu}，驱动 ${driver}"
-  # WSL 下 nvidia-smi 显示的是 Windows 驱动版本号（如 581.xx / 621.xx），同样适用这个下限
-  [[ "${driver%%.*}" =~ ^[0-9]+$ ]] && (( ${driver%%.*} >= MIN_DRIVER )) || warn "CUDA ${CUDA_VERSION} 需要 ${MIN_DRIVER} 及以上的驱动，当前 ${driver}"
-else
-  warn "找不到 nvidia-smi，训练需要 NVIDIA 驱动（Ubuntu: sudo ubuntu-drivers install；WSL: 在 Windows 上装驱动）"
+if (( TRAIN )); then
+  command -v git >/dev/null || die "需要 git: sudo apt install -y git"
+  if command -v nvidia-smi >/dev/null; then
+    driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)"
+    gpu="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
+    echo "GPU: ${gpu}，驱动 ${driver}"
+    # WSL 下 nvidia-smi 显示的是 Windows 驱动版本号（如 581.xx / 621.xx），同样适用这个下限
+    [[ "${driver%%.*}" =~ ^[0-9]+$ ]] && (( ${driver%%.*} >= MIN_DRIVER )) || warn "CUDA ${CUDA_VERSION} 需要 ${MIN_DRIVER} 及以上的驱动，当前 ${driver}"
+  else
+    warn "找不到 nvidia-smi，训练需要 NVIDIA 驱动（Ubuntu: sudo ubuntu-drivers install；WSL: 在 Windows 上装驱动）"
+  fi
+  step "初始化 diffusion-pipe 子模块"
+  git -C "$ROOT" submodule update --init --recursive
 fi
 
-step "初始化 diffusion-pipe 子模块"
-git -C "$ROOT" submodule update --init --recursive
-
-if (( SYSTEM )); then
+if (( ! SYSTEM )); then
+  prepare_conda
+fi
+if (( ! TRAIN )); then
+  step "安装轻量 loralake"
+  "$PYTHON" -m pip install -e "$ROOT"
+elif (( SYSTEM )); then
   install_system
 else
   install_conda
@@ -166,7 +180,8 @@ else
 fi
 
 step "自检"
-"$PYTHON" - <<'EOF'
+if (( TRAIN )); then
+  "$PYTHON" - <<'EOF'
 import torch
 print(f"torch {torch.__version__}, CUDA {torch.version.cuda}")
 if torch.cuda.is_available():
@@ -180,6 +195,7 @@ except Exception as e:
     print(f"\033[33m警告: deepspeed 无法导入（{type(e).__name__}: {e}），训练将无法运行。"
           f"通常是找不到 nvcc，可设置 CUDA_HOME 或把 nvcc 加到 PATH\033[0m")
 EOF
+fi
 command -v llk >/dev/null || die "安装结束了但找不到 llk 命令（当前 Python: $(command -v "$PYTHON")），请把上面的输出发给维护者"
 llk --help >/dev/null
 echo "llk 可用: $(command -v llk)"
