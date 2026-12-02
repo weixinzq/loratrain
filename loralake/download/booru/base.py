@@ -53,6 +53,7 @@ class Page:
     raw_count: int
     min_id: int | None
     posts: list[Post]
+    next_url: str | None = None
 
 
 @dataclass
@@ -81,6 +82,7 @@ class Estimate:
     image_count: int
     total_bytes: int
     exact: bool
+    partial: bool = False  # 新站点未提供总数时，仅展示实际查到的部分
 
 
 def extrapolate(post_count: int, sample: Sample) -> Estimate:
@@ -100,27 +102,35 @@ def tally(sample: Sample) -> Estimate:
 
 class Booru:
     name: str = ""
+    supports_mirror: bool = False
+    download_headers: dict[str, str] = {}
     rating_names: dict[str, str] = {}
     page_size: int = 100
     max_estimate_pages: int = 1
 
-    def __init__(self, client: httpx.AsyncClient, config: Config) -> None:
+    def __init__(self, client: httpx.AsyncClient, config: Config, min_score: int = 0, min_res: int = 0) -> None:
         self.client = client
         self.config = config
+        self.min_score = min_score
+        self.min_res = min_res
         self._first_pages: list[Page] = []
         self._fully_fetched = False
         self.local_include: frozenset[str] = frozenset()
         self.local_exclude: frozenset[str] = frozenset()
 
     def keeps(self, post: Post) -> bool:
+        if self.min_score > 0 and post.score < self.min_score:
+            return False
+        if self.min_res and post.width > 0 and post.height > 0 and min(post.width, post.height) < self.min_res:
+            return False
         tags = {tag for names in post.tags.values() for tag in names}
         return self.local_include <= tags and not self.local_exclude & tags
 
     def _ratings(self, value: str) -> set[str] | None:
         names = set()
         for part in value.split(","):
-            name = self.rating_names.get(part[:1], "")
-            if not part or not name.startswith(part):
+            name = self.rating_names.get(part) or next((n for n in self.rating_names.values() if n.startswith(part)), "")
+            if not part or not name:
                 return None
             names.add(name)
         return names
@@ -144,7 +154,9 @@ class Booru:
 
         def matches(record: Record) -> bool:
             record_tags = {tag for names in record.tags.values() for tag in names}
-            return record.rating in ratings and include <= record_tags and not exclude & record_tags
+            return (record.site == self.name and record.rating in ratings and include <= record_tags
+                    and not exclude & record_tags and (not self.min_score or record.score >= self.min_score)
+                    and (not record.width or not record.height or min(record.width, record.height) >= self.min_res))
 
         return matches
 

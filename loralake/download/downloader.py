@@ -37,13 +37,15 @@ CHUNK_SIZE = 1 << 16
 Via = Literal["mirror", "cdn"]
 
 
-def load_downloaded_keys(out_dir: Path) -> set[str]:
-    return {record.key for record in available_records(out_dir)}
+def load_downloaded_keys(out_dir: Path, keep_original: bool = False) -> set[str]:
+    return {record.key for record in available_records(out_dir) if not keep_original or record.original}
 
 
-def image_size(path: Path) -> tuple[int, int] | None:
+def image_size(path: Path, *, decode: bool = False) -> tuple[int, int] | None:
     try:
         with Image.open(path) as image:
+            if decode:
+                image.load()
             return image.size
     except Exception:
         return None
@@ -138,13 +140,15 @@ class DownloadProgress:
 
 class Downloader:
     def __init__(self, client: httpx.AsyncClient, out_dir: Path, console: Console, cdn_workers: int,
-                 mirror: Mirror | None = None, mirror_workers: int = 0) -> None:
+                 mirror: Mirror | None = None, mirror_workers: int = 0, keep_original: bool = False) -> None:
         self.client = client
         self.out_dir = out_dir
         self.console = console
         self.cdn_workers = cdn_workers
-        self.mirror = mirror
-        self.mirror_workers = mirror_workers if mirror else 0
+        self.keep_original = keep_original
+        self._download_headers: dict[str, str] = {}
+        self.mirror = None if keep_original else mirror
+        self.mirror_workers = mirror_workers if self.mirror else 0
         self.result = DownloadResult()
         self._streamed_bytes = 0
         self._queued = 0
@@ -159,7 +163,8 @@ class Downloader:
     async def run(self, booru: Booru, tags: str, expected_images: int, limit: int | None,
                   mirror_share: float = 0.5, cdn_expected: int = 0) -> DownloadResult:
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        self._downloaded_keys = load_downloaded_keys(self.out_dir)
+        self._download_headers = booru.download_headers
+        self._downloaded_keys = load_downloaded_keys(self.out_dir, self.keep_original)
         self._limit = limit
         self._cdn_expected = cdn_expected
         planned = min(expected_images, limit) if limit else expected_images
@@ -199,6 +204,7 @@ class Downloader:
             if post.key in self._downloaded_keys:
                 self.result.skipped += 1
                 continue
+            self._downloaded_keys.add(post.key)
             await queue.put(post)
             self._queued += 1
             enqueued += 1
@@ -233,6 +239,8 @@ class Downloader:
     def _record(self, post: Post, via: Via, size: tuple[int, int], metadata: IO[str], progress: DownloadProgress) -> None:
         (self.out_dir / f"{post.key}.txt").write_text(post.caption(), encoding="utf-8")
         record = {**post.to_record(), "file": self._target(post).name, "width": size[0], "height": size[1], "via": via}
+        if self.keep_original:
+            record["original"] = True
         metadata.write(json.dumps(record, ensure_ascii=False) + "\n")
         metadata.flush()
         self.result.downloaded += 1
@@ -270,6 +278,8 @@ class Downloader:
         return digest.hexdigest()
 
     def _target(self, post: Post) -> Path:
+        if self.keep_original:
+            return self.out_dir / post.filename
         return self.out_dir / f"{post.key}.webp"
 
     async def _cdn_turn(self) -> None:
@@ -318,7 +328,7 @@ class Downloader:
             await gate.wait()
             await self._cdn_turn()
             try:
-                async with self.client.stream("GET", post.file_url) as response:
+                async with self.client.stream("GET", post.file_url, headers=self._download_headers) as response:
                     if response.status_code == 429 and rate_limited < MAX_RATE_LIMIT_RETRIES:
                         rate_limited += 1
                         gate.pause(response)
@@ -332,7 +342,13 @@ class Downloader:
                     file_md5 = await self._write_stream(response, part)
                 if post.md5 and file_md5 != post.md5:
                     raise RetryableError("md5 校验失败")
-                size = await asyncio.to_thread(convert_to_webp, part, target)
+                if self.keep_original:
+                    size = await asyncio.to_thread(image_size, part, decode=True)
+                    if size is None:
+                        raise RetryableError("原图无法完整解码")
+                    os.replace(part, target)
+                else:
+                    size = await asyncio.to_thread(convert_to_webp, part, target)
                 self.result.total_bytes += target.stat().st_size
                 return size
             except (httpx.TransportError, RetryableError) as e:

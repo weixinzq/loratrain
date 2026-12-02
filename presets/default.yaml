@@ -18,20 +18,21 @@ preprocess:
 
 train:
   rank: 32
-  learning_rate: 4.0e-5
+  learning_rate: 2.0e-5
   steps: 2000
   batch_size: 4
   resolution: 1024
   save_every_steps: 100
   optimizer: adamw_optimi
   weight_decay: 0.01
-  warmup_steps: 0
+  warmup_steps: 100
   llm_adapter_lr: 0
   timestep_shift: 1
-  caption_dropout: 0
+  caption_dropout: 0.05
   gradient_checkpointing: true
   sample_count: 0
   sample_prompts: []
+  # score_* 标签仅用于 Anima-Base 预览；用 Anima-Aesthetic 推理时请从正负提示词中移除。
   sample_positive: "masterpiece, best quality, score_7"
   sample_negative: "worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration"
   sample_seeds: []

@@ -1,0 +1,45 @@
+preprocess:
+  trigger: ""
+  exclude_images:
+    - ai-generated
+    - ai-assisted
+    - lowres
+    - jpeg_artifacts
+    - bad_anatomy
+    - bad_hands
+    - bad_feet
+    - bad_proportions
+    - bad_perspective
+    - sketch
+    - monochrome
+    - comic
+  remove_tags: ["absurdres", "highres", "novel illustration", "official art"]
+  prefix_tags: []
+  include_rating: false
+  include_year: false
+  include_artist: false
+
+train:
+  rank: 32
+  learning_rate: 2.0e-5
+  steps: 1000
+  batch_size: 2
+  resolution: 1024
+  save_every_steps: 200
+  optimizer: adamw_optimi
+  weight_decay: 0.01
+  warmup_steps: 80
+  llm_adapter_lr: 0
+  timestep_shift: 1
+  caption_dropout: 0.05
+  gradient_checkpointing: true
+  sample_count: 4
+  sample_prompts: []
+  sample_positive: "masterpiece, best quality"
+  sample_negative: "worst quality, low quality, blurry, bad anatomy, bad hands, extra digits, jpeg artifacts"
+  sample_seeds: [42, 1407, 2026, 2711]
+  sample_steps: 30
+  sample_cfg: 4.5
+  sample_preload: true
+  sample_pause: true
+  auto_upload: false

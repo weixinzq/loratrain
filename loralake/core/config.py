@@ -53,6 +53,9 @@ class Config:
     proxy: str
     cdn_workers: int
     mirror_workers: int
+    pixiv_refresh_token: str = ""
+    yandere_login: str = ""
+    yandere_password_hash: str = ""
 
     @classmethod
     def load(cls, path: Path = CONFIG_PATH) -> Self:
@@ -70,6 +73,9 @@ class Config:
             anima_vae=_optional(get("ANIMA_VAE")),
             danbooru_login=get("DANBOORU_LOGIN", ""),
             danbooru_api_key=get("DANBOORU_API_KEY", ""),
+            pixiv_refresh_token=get("PIXIV_REFRESH_TOKEN", ""),
+            yandere_login=get("YANDERE_LOGIN", ""),
+            yandere_password_hash=get("YANDERE_PASSWORD_HASH", ""),
             hf_token=get("HF_API_KEY") or os.environ.get("HF_TOKEN", ""),
             hf_repo=get("HF_REPO") or get("HF_UPLOAD_REPO", ""),  # HF_UPLOAD_REPO 是旧名字
             proxy=get("PROXY", ""),

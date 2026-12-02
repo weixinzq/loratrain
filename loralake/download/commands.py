@@ -10,7 +10,7 @@ from ..core.console import confirm, console
 from ..core.dataset import available_records, dataset_name
 from ..core.files import human_size
 from ..core.net import RATE_LIMIT_PAUSE, RequestError, make_client, total_pauses
-from .booru import BooruError, Danbooru, Estimate, QueryPlan, TagInfo
+from .booru import Booru, BooruError, Estimate, QueryPlan, TagInfo, create_source
 from .downloader import CDN_BURST_MAX, CDN_PACED_RATE, DownloadResult, Downloader
 from .mirror import REPO, Mirror, MirrorError
 
@@ -27,11 +27,14 @@ CATEGORY_STYLES = {
 
 
 def estimate_cells(estimate: Estimate) -> list[str]:
-    approx = "" if estimate.exact else "≈"
-    return [f"{estimate.post_count:,}", f"{approx}{estimate.image_count:,}", f"{approx}{human_size(estimate.total_bytes)}"]
+    count_prefix = "≥" if estimate.partial else ""
+    approx = count_prefix or ("" if estimate.exact else "≈")
+    size = f"{approx}{human_size(estimate.total_bytes)}" if estimate.total_bytes or not estimate.image_count else "未知"
+    return [f"{count_prefix}{estimate.post_count:,}", f"{approx}{estimate.image_count:,}", size]
 
 
-def print_search_results(query: str, tags: list[TagInfo], estimates: dict[str, Estimate | None]) -> None:
+def print_search_results(query: str, tags: list[TagInfo], estimates: dict[str, Estimate | None],
+                         options: str = "") -> None:
     table = Table(title=Text(query, style="bold"))
     table.add_column("#", justify="right", style="dim")
     table.add_column("tag", overflow="fold")
@@ -45,15 +48,17 @@ def print_search_results(query: str, tags: list[TagInfo], estimates: dict[str, E
         cells = estimate_cells(estimate) if estimate else [f"{tag.post_count:,}", "-", "-"]
         table.add_row(str(rank), Text(tag.name, style=style), Text(label, style=style), *cells)
     console.print(table)
-    console.print("[dim]下载: llk --download <tag>")
+    console.print(f"[dim]下载: llk --download <tag> {options}".rstrip())
 
 
-async def search(query: str, limit: int, config: Config) -> int:
-    query = "_".join(query.split())
+async def search(query: str, limit: int, config: Config, source: str = "danbooru",
+                 min_score: int | None = None, min_res: int | None = None, keep_original: bool = False) -> int:
+    if source != "pixiv":
+        query = "_".join(query.split())
     async with make_client(config) as client:
-        booru = Danbooru(client, config)
         with console.status("正在搜索 ..."):
             try:
+                booru = create_source(source, client, config, min_score or 0, min_res or 0)
                 tags = await booru.search_tags(query, limit)
             except (BooruError, RequestError) as e:
                 console.print(f"[red]{e}")
@@ -67,20 +72,30 @@ async def search(query: str, limit: int, config: Config) -> int:
         async def estimate_tag(name: str) -> tuple[str, Estimate | None]:
             async with semaphore:
                 try:
-                    return name, await booru.quick_estimate(name)
+                    query_tags = name
+                    if source == "yandere":
+                        query_tags = (await booru.plan_query(name, frozenset(), frozenset())).server
+                    return name, await booru.quick_estimate(query_tags)
                 except (BooruError, RequestError):
                     return name, None
 
         with console.status(f"正在估算 {len(tags)} 个 tag 的数据量 ..."):
             estimates = dict(await asyncio.gather(*(estimate_tag(tag.name) for tag in tags)))
 
-    print_search_results(query, tags, estimates)
+    options = [f"--source {source}"] if source != "danbooru" else []
+    if min_score is not None:
+        options.append(f"--min-score {min_score}")
+    if min_res is not None:
+        options.append(f"--min-res {min_res}")
+    if keep_original:
+        options.append("--keep-original")
+    print_search_results(query, tags, estimates, " ".join(options))
     return 0
 
 
-async def prepare_mirror(client: httpx.AsyncClient, booru: Danbooru, tags: str, estimate: Estimate,
+async def prepare_mirror(client: httpx.AsyncClient, booru: Booru, tags: str, estimate: Estimate,
                          planned: int, use_mirror: bool | None, config: Config) -> tuple[Mirror, float] | None:
-    if use_mirror is False:
+    if not booru.supports_mirror or use_mirror is False:
         return None
     if not config.hf_token:
         if use_mirror:
@@ -125,7 +140,7 @@ def print_query_plan(plan: QueryPlan) -> None:
     local = [f"包含 {', '.join(sorted(plan.local_include))}"] if plan.local_include else []
     local += [f"排除 {', '.join(sorted(plan.local_exclude))}"] if plan.local_exclude else []
     if local:
-        console.print(f"本地过滤 (超出账号 tag 数量限制的部分): {' · '.join(local)}")
+        console.print(f"本地过滤: {' · '.join(local)}")
 
 
 def print_download_result(result: DownloadResult) -> None:
@@ -144,30 +159,33 @@ def print_download_result(result: DownloadResult) -> None:
 
 async def download(tags: str, output: Path | None, limit: int | None, workers: int | None,
                    yes: bool, use_mirror: bool | None, config: Config,
-                   include: frozenset[str] = frozenset(), exclude: frozenset[str] = frozenset()) -> int:
-    out_dir = output or config.dataset_dir / dataset_name(tags)
+                   include: frozenset[str] = frozenset(), exclude: frozenset[str] = frozenset(),
+                   source: str = "danbooru", min_score: int | None = None, min_res: int | None = None,
+                   keep_original: bool = False) -> int:
+    prefix = "" if source == "danbooru" else f"{source}_"
+    out_dir = output or config.dataset_dir / (prefix + dataset_name(tags))
     async with make_client(config) as client:
-        booru = Danbooru(client, config)
         with console.status("正在查询 ..."):
             try:
-                if include or exclude:
+                booru = create_source(source, client, config, min_score or 0, min_res or 0)
+                if include or exclude or source == "yandere":
                     plan = await booru.plan_query(tags, include, exclude)
                     tags = plan.server
                 estimate = await booru.estimate(tags)
             except (BooruError, RequestError) as e:
                 console.print(f"[red]{e}")
                 return 1
-        if include or exclude:
+        if include or exclude or source == "yandere":
             print_query_plan(plan)
         print_estimate(tags, estimate)
-        if estimate.image_count == 0:
+        if estimate.image_count == 0 and (estimate.exact or (not estimate.partial and estimate.post_count == 0)):
             console.print("[yellow]没有可下载的图片")
             return 0
 
         # 目录里可能还有别的查询下载的图片，只数这次查询会返回的
         local_records = available_records(out_dir)
         matches = booru.local_matcher(tags)
-        downloaded_count = sum(map(matches, local_records)) if matches else 0
+        downloaded_count = sum(matches(r) for r in local_records if not keep_original or r.original) if matches else 0
         console.print(f"保存目录: {out_dir}")
         if downloaded_count:
             console.print(f"本地已有本次查询的 {downloaded_count:,} 张，将跳过")
@@ -177,23 +195,25 @@ async def download(tags: str, output: Path | None, limit: int | None, workers: i
             console.print(f"本次最多下载 {limit:,} 张")
         expected_images = max(estimate.image_count - downloaded_count, 0)
         planned = min(expected_images, limit) if limit else expected_images
-        mirror_plan = await prepare_mirror(client, booru, tags, estimate, planned, use_mirror, config)
+        mirror_plan = await prepare_mirror(client, booru, tags, estimate, planned,
+                                           False if keep_original else use_mirror, config)
         mirror, mirror_share = mirror_plan or (None, 0.0)
         cdn_expected = planned - round(planned * mirror_share)
         if cdn_expected >= CDN_BURST_MAX:
-            console.print(f"约 {cdn_expected:,} 张需从 Danbooru CDN 下载，按每秒 {CDN_PACED_RATE} 个请求限速")
+            console.print(f"约 {cdn_expected:,} 张需从 {booru.name} CDN 下载，按每秒 {CDN_PACED_RATE} 个请求限速")
 
         if not yes and not confirm("是否开始下载?"):
             console.print("已取消")
             return 0
 
         downloader = Downloader(client, out_dir, console, workers or config.cdn_workers,
-                                mirror=mirror, mirror_workers=config.mirror_workers)
+                                mirror=mirror, mirror_workers=config.mirror_workers, keep_original=keep_original)
         try:
             result = await downloader.run(booru, tags, expected_images, limit, mirror_share, cdn_expected)
         except (BooruError, RequestError) as e:
             console.print(f"[red]{e}")
-            result = downloader.result
+            print_download_result(downloader.result)
+            return 2
 
     print_download_result(result)
     return 2 if result.failed else 0

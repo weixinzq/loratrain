@@ -49,6 +49,9 @@ def preprocess(dataset: str, preset: Preset, samples: int, output: Path | None, 
     dataset_dir = locate_dataset(dataset, config.dataset_dir)
     if dataset_dir is None:
         return 1
+    if output and output.resolve() == dataset_dir.resolve():
+        console.print("[red]训练视图需要单独的输出目录，以保留数据集的图片和原始标注")
+        return 1
     selection = load_selection(dataset_dir, preset.select)
     if not selection.records:
         console.print("[yellow]没有可用的图片")
@@ -60,7 +63,7 @@ def preprocess(dataset: str, preset: Preset, samples: int, output: Path | None, 
         console.print(Text(anima_caption(record, preset.caption)))
         console.print()
     if missing_year := sum(record.year is None for record in selection.records):
-        console.print(f"[yellow]{missing_year:,} 张缺少发布时间（旧版下载器的数据），不会生成年份 tag")
+        console.print(f"[yellow]{missing_year:,} 张缺少发布时间，不会生成年份 tag")
 
     if output is None:
         view_dir = default_view_dir(dataset_dir, config)

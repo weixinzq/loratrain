@@ -15,6 +15,7 @@ TAG_FIELDS = "name,post_count,category"
 
 class Danbooru(Booru):
     name = "danbooru"
+    supports_mirror = True
     rating_names = RATING_NAMES
     base_url = "https://danbooru.donmai.us"
     page_size = 200

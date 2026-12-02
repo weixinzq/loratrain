@@ -55,10 +55,13 @@ def materialize_view(dataset_dir: Path, records: Iterable[Record], view_dir: Pat
     view_dir.mkdir(parents=True, exist_ok=True)
     summary = ViewSummary(view_dir)
     expected_stems: set[str] = set()
+    expected_images: set[str] = set()
     for record in records:
         source = dataset_dir / record.file
-        image = view_dir / record.file
+        # 外部导入的同名 JPG / PNG 可能共用一个词表；训练视图按记录 ID 独立命名。
+        image = view_dir / (f"{record.key}{source.suffix.lower()}" if record.site == "local" else record.file)
         expected_stems.add(image.stem)
+        expected_images.add(image.name)
         if not _same_content(source, image):
             if _link_or_copy(source, image):
                 summary.linked += 1
@@ -68,7 +71,9 @@ def materialize_view(dataset_dir: Path, records: Iterable[Record], view_dir: Pat
         summary.images += 1
     for file in view_dir.iterdir():
         stem = _owner_stem(file)
-        if file.is_file() and stem is not None and stem not in expected_stems:
+        obsolete_image = (file.stem in expected_stems and file.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+                          and file.name not in expected_images)
+        if file.is_file() and stem is not None and (stem not in expected_stems or obsolete_image):
             file.unlink()
             summary.removed += 1
     return summary

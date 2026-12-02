@@ -3,16 +3,17 @@
 import asyncio
 from collections.abc import Coroutine
 from dataclasses import replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
-import click
 import typer
 
 from .core.config import Config
 from .core.console import console
 from .download.commands import download, search
 from .preprocess.commands import preprocess
+from .preprocess.importer import import_directory
 from .preprocess.review import DEFAULT_PORT, review
 from .preprocess.tags import canonical_tags
 from .presets import Preset, PresetError, load_preset
@@ -32,6 +33,12 @@ COMMON = "通用选项"
 DOWNLOAD = "下载和搜索（-d / -s）"
 PREPROCESS = "预处理（-p），训练时同样适用"
 TRAIN = "训练（-t）"
+
+
+class Source(StrEnum):
+    danbooru = "danbooru"
+    yandere = "yandere"
+    pixiv = "pixiv"
 
 app = typer.Typer(
     add_completion=False,
@@ -76,6 +83,9 @@ def main(
     download_tag: Annotated[Optional[str], typer.Option(
         "--download", "-d", metavar="TAG", rich_help_panel=ACTION,
         help="下载带这个 tag 的图片到 datasets/<tag>，更多 tag 直接跟在后面")] = None,
+    import_dir: Annotated[Optional[Path], typer.Option(
+        "--import-dir", exists=True, file_okay=False, metavar="DIR", rich_help_panel=ACTION,
+        help="导入本地图片与同名 .txt，可用 --output 指定数据集目录")] = None,
     review_dataset: Annotated[Optional[str], typer.Option(
         "--review", metavar="DATASET", rich_help_panel=ACTION,
         help="在浏览器里整理数据集：去重、丢图、改 tag")] = None,
@@ -112,18 +122,25 @@ def main(
         help="-d 最多下载的张数；-s 显示的条数（默认 10）；-p 预览的条数（默认 5）")] = None,
     output: Annotated[Optional[Path], typer.Option(
         file_okay=False, metavar="DIR", rich_help_panel=COMMON,
-        help="-d 的保存目录（默认 datasets/<tag>）；-p 时把训练视图生成到这里")] = None,
+        help="-d 或 --import-dir 的保存目录；-p 时把训练视图生成到这里")] = None,
     port: Annotated[int, typer.Option(
         min=1, max=65535, metavar="N", rich_help_panel=COMMON, help="--review 页面的端口，被占用时自动顺延")] = DEFAULT_PORT,
     include: Annotated[Optional[str], typer.Option(
         metavar="TAGS", rich_help_panel=DOWNLOAD, help="只下载同时带有这些 tag 的帖子，逗号分隔")] = None,
+    source: Annotated[Source, typer.Option(rich_help_panel=DOWNLOAD, help="搜索或下载使用的站点")] = Source.danbooru,
+    min_score: Annotated[Optional[int], typer.Option(min=0, rich_help_panel=DOWNLOAD,
+        help="最低帖子分数，Pixiv 使用收藏数")] = None,
+    min_res: Annotated[Optional[int], typer.Option(min=256, rich_help_panel=DOWNLOAD,
+        help="图片短边的最低像素数")] = None,
+    keep_original: Annotated[bool, typer.Option("--keep-original", rich_help_panel=DOWNLOAD,
+        help="从站点保存原始图片格式和画质")] = False,
     exclude: Annotated[Optional[str], typer.Option(
         metavar="TAGS", rich_help_panel=DOWNLOAD, help="跳过带有这些 tag 的帖子，逗号分隔")] = None,
     use_mirror: Annotated[Optional[bool], typer.Option(
         "--mirror/--no-mirror", rich_help_panel=DOWNLOAD,
         help="强制启用 / 禁用 Hugging Face 镜像（默认计划下载 200 张以上时启用）")] = None,
     workers: Annotated[Optional[int], typer.Option(
-        min=1, metavar="N", rich_help_panel=DOWNLOAD, help="Danbooru CDN 并发数，覆盖 config 的 DOWNLOAD_WORKERS")] = None,
+        min=1, metavar="N", rich_help_panel=DOWNLOAD, help="图片 CDN 并发数，覆盖 config 的 DOWNLOAD_WORKERS")] = None,
     trigger: Annotated[Optional[str], typer.Option(
         metavar="TEXT", rich_help_panel=PREPROCESS, help="触发词，放在 caption 最前面")] = None,
     remove_tags: Annotated[Optional[str], typer.Option(
@@ -154,33 +171,37 @@ def main(
         "--auto-upload/--no-auto-upload", rich_help_panel=TRAIN,
         help="每次保存后自动上传训练输出（-r 也可用）")] = None,
 ) -> None:
-    """从 Danbooru 下载图片、整理 caption、训练 Anima LoRA。
+    """从 Danbooru、yande.re 或 Pixiv 下载图片，也可导入本地数据，整理 caption、训练 Anima LoRA。
 
     典型流程：llk -s 初音未来 → llk -d hatsune_miku → llk --review hatsune_miku → llk -t hatsune_miku。
     没有在命令行指定的训练和预处理选项取自预设，完整说明见 README。
     """
-    actions = {"--search": search_tag, "--download": download_tag, "--review": review_dataset,
+    actions = {"--search": search_tag, "--download": download_tag, "--import-dir": import_dir, "--review": review_dataset,
                "--preprocess": preprocess_dataset, "--train": train_dataset, "--resume": resume_run,
                "--pack": pack_dataset, "--unpack": unpack_archive, "--upload": upload_flag, "--fetch": fetch_name}
     chosen = [flag for flag, value in actions.items() if value]
     if len(chosen) > 1:
-        raise click.UsageError(f"{' 和 '.join(chosen)} 不能同时使用")
+        ctx.fail(f"{' 和 '.join(chosen)} 不能同时使用")
     if not chosen:
         if extra:
             flags = list(actions)
-            raise click.UsageError(f"需要 {'、'.join(flags[:-1])} 或 {flags[-1]}")
+            ctx.fail(f"需要 {'、'.join(flags[:-1])} 或 {flags[-1]}")
         typer.echo(ctx.get_help())
         raise typer.Exit()
 
     if search_tag or download_tag:
         config = Config.load()
-        if config.has_partial_danbooru_auth:
+        if source == Source.danbooru and config.has_partial_danbooru_auth:
             console.print("[yellow]Danbooru 认证需要同时填写 DANBOORU_LOGIN (用户名) 和 DANBOORU_API_KEY，当前以匿名身份访问")
         query = " ".join([search_tag or download_tag or "", *(extra or [])])
+        options = dict(source=source.value, min_score=min_score, min_res=min_res, keep_original=keep_original)
         if search_tag:
-            raise typer.Exit(run_async(search(query, limit or DEFAULT_SEARCH_LIMIT, config)))
+            raise typer.Exit(run_async(search(query, limit or DEFAULT_SEARCH_LIMIT, config, **options)))
         filters = {"include": tag_list(include) or frozenset(), "exclude": tag_list(exclude) or frozenset()}
-        raise typer.Exit(run_async(download(query, output, limit, workers, yes, use_mirror, config, **filters)))
+        raise typer.Exit(run_async(download(query, output, limit, workers, yes, use_mirror, config, **filters, **options)))
+
+    if import_dir:
+        raise typer.Exit(import_directory(import_dir, output, Config.load()))
 
     if review_dataset:
         preset = read_preset(preset_name)  # 只用到 dedup_threshold
@@ -206,7 +227,7 @@ def main(
     if resume_run:
         if fixed := [f"--{param.name.replace('_', '-')}" for param in ctx.command.params
                      if param.name in RESUME_FIXED and ctx.params.get(param.name) is not None]:
-            raise click.UsageError(f"--resume 沿用开始训练时的设置，不能再指定 {', '.join(fixed)}")
+            ctx.fail(f"--resume 沿用开始训练时的设置，不能再指定 {', '.join(fixed)}")
         raise typer.Exit(resume(resume_run, yes, Config.load(), auto_upload))
 
     if pack_dataset:

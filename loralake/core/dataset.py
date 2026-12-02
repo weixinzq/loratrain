@@ -24,6 +24,8 @@ class Record:
     width: int = 0
     height: int = 0
     tags: dict[str, list[str]] = field(default_factory=dict)
+    score: int = 0
+    original: bool = False
 
     @property
     def key(self) -> str:
@@ -44,6 +46,8 @@ class Record:
             width=data.get("width") or 0,
             height=data.get("height") or 0,
             tags=data.get("tags") or {},
+            score=data.get("score") or 0,
+            original=data.get("original", False),
         )
 
 
